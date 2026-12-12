@@ -94,6 +94,11 @@ ros2 launch f9p_ichimill gps_ntripcaster.launch.py
 無受信を検出すると、ソケットを閉じてから新規接続・認証をやり直します。
 起動時に回線が使えない場合も再試行します。
 
+RTCM 3 のフレームを接続ごとに組み立て、CRC-24Q が正しいものを配信します。
+空行や破損データだけが届く場合も、最後の正常なフレームから
+`rtcm_timeout` 秒で再接続します。F9P ドライバは NMEA の読み取り結果に
+かかわらず、受信した補正データをコールバック内で順に書き込みます。
+
 GGAは最新の有効な位置（測位品質が0以外、チェックサム正常）のみを保持し、
 接続成功後および一定間隔で送信します。古いGGA、位置欠落、未測位のGGAは
 送信しません。RTK未成立時の単独測位GGAも利用できます。
@@ -107,7 +112,7 @@ GGAの終端はGPGGA/GNGGAともにCRLFに統一します。
 | --- | --- | --- |
 | reconnect_interval | 5.0 | 切断・接続失敗後の再試行間隔 |
 | connect_timeout | 10.0 | TCP接続、NTRIP応答ヘッダ受信のタイムアウト |
-| rtcm_timeout | 15.0 | 補正データの無受信を切断と判断する時間 |
+| rtcm_timeout | 15.0 | 正常なRTCM 3フレームの無受信を切断と判断する時間 |
 | gga_interval | 1.0 | GGA送信間隔 |
 | gga_max_age | 5.0 | GGAの有効期間 |
 
@@ -132,7 +137,8 @@ ichimillサービスおよびF9Pによる実機検証は別途必要です。
 1. 屋外で起動し、RTCM受信とRTK測位を確認します。
 2. GNSS受信機は接続したまま、ネット回線を30秒以上切断します。
 3. 回線を復帰させ、再度`NTRIP authenticated; receiving RTCM`が出ること、
-   `/softbank/rtcm_data`の配信とRTK測位が復帰することを確認します。
+   `/softbank/rtcm_data`の配信再開と、`ros2 topic echo /nmea_gga` で
+   GGAの品質値が4（RTK FIX）または5（RTK FLOAT）に戻ることを確認します。
 4. 回線なしでの起動、複数回の切断・復帰も確認します。
 
 認証成功ログはRTK FIXの成立を意味しません。RTCM配信は
