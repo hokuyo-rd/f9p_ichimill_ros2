@@ -72,7 +72,18 @@ class ResponseSocket:
         return chunk
 
 
+# Synthetic RTCM3 transport frame with CRC-24Q.
+FRAME = bytes.fromhex('d3 00 03 3e d0 01 fc 35 05')
+
+
 class ReconnectTests(unittest.TestCase):
+    def test_frame_reassembly_and_crc_resync(self):
+        buffer = bytearray(b'noise' + FRAME[:-1] + b'\x00' + FRAME[:4])
+        self.assertEqual(list(Client._rtcm_frames(buffer)), [])
+        buffer.extend(FRAME[4:] + FRAME)
+        self.assertEqual(list(Client._rtcm_frames(buffer)), [FRAME, FRAME])
+        self.assertFalse(buffer)
+
     def test_fragmented_icy_binary(self):
         node = Client()
         payload = b'\xd3\x00\xff'
@@ -155,12 +166,22 @@ class ReconnectTests(unittest.TestCase):
                             if failure == 'reset':
                                 conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER,
                                                 struct.pack('ii', 1, 0))
+                            elif failure == 'noise':
+                                # Incoming bytes alone must not keep the session alive.
+                                for _ in range(50):
+                                    try:
+                                        conn.sendall(b'\r\n' + FRAME[:-1] + b'\x00')
+                                    except OSError:
+                                        break
+                                    time.sleep(0.02)
+                                else:
+                                    raise AssertionError('Invalid RTCM prevented timeout')
                             elif failure == 'silent':
                                 # Keep TCP open until the client's RTCM watchdog closes it.
                                 while conn.recv(4096):
                                     pass
                         else:
-                            conn.sendall(b'\xd3\x00\xff')
+                            conn.sendall(FRAME)
                             done.set()
                             while not node._stop.wait(0.01):
                                 pass
@@ -180,7 +201,7 @@ class ReconnectTests(unittest.TestCase):
             self.assertEqual(len(requests), 2)
             self.assertTrue(all(b'Authorization: Basic ' in r for r in requests))
             self.assertIn(b'123457', positions[1])
-            self.assertEqual(b''.join(node.messages), b'\xd3\x00\xff')
+            self.assertEqual(b''.join(node.messages), FRAME)
             self.assertEqual(node.subscriptions, 1)
         finally:
             node.shutdown()
@@ -196,6 +217,9 @@ class ReconnectTests(unittest.TestCase):
 
     def test_reconnect_after_silent_connection(self):
         self.exercise_reconnect('silent')
+
+    def test_reconnect_after_invalid_rtcm(self):
+        self.exercise_reconnect('noise')
 
     def test_initial_connect_failure_is_retried(self):
         node = Client()
