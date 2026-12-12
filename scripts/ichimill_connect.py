@@ -128,8 +128,41 @@ class IchimillConnectNode(Node):
             if self.debug:
                 self.get_logger().info(f'NTRIP data received: {len(payload)} bytes')
 
+    @staticmethod
+    def _rtcm_frames(buffer):
+        """Extract complete RTCM3 frames and retain a partial frame for the next recv."""
+        while buffer:
+            start = buffer.find(b'\xd3')
+            if start < 0:
+                buffer.clear()
+                return
+            del buffer[:start]
+            if len(buffer) < 3:
+                return
+            length = ((buffer[1] & 3) << 8) | buffer[2]
+            if buffer[1] & 0xfc or length < 2:
+                del buffer[0]
+                continue
+            size = length + 6  # header, payload, CRC-24Q
+            if len(buffer) < size:
+                return
+            crc = 0
+            for byte in buffer[:size]:
+                crc ^= byte << 16
+                for _ in range(8):
+                    crc <<= 1
+                    if crc & 0x1000000:
+                        crc ^= 0x1864cfb
+            if crc:
+                del buffer[0]
+                continue
+            yield bytes(buffer[:size])
+            del buffer[:size]
+
     def _stream(self, sock, initial_payload):
-        self._publish_rtcm(initial_payload)
+        # Never join a truncated frame from an old connection to a new stream.
+        buffer = bytearray(initial_payload)
+        self._publish_rtcm(b''.join(self._rtcm_frames(buffer)))
         last_received = time.monotonic()
         next_gga = 0.0  # Send the latest position immediately after every handshake.
         while not self._stop.is_set() and rclpy.ok():
@@ -149,8 +182,11 @@ class IchimillConnectNode(Node):
                 payload = sock.recv(4096)
                 if not payload:
                     raise ConnectionError('NTRIP caster closed the connection')
-                self._publish_rtcm(payload)
-                last_received = time.monotonic()
+                buffer.extend(payload)
+                frames = b''.join(self._rtcm_frames(buffer))
+                if frames:
+                    self._publish_rtcm(frames)
+                    last_received = time.monotonic()
 
     def _run(self):
         credentials = base64.b64encode(
