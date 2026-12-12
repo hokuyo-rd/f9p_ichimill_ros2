@@ -40,10 +40,16 @@ class F9PDriverNode(Node):
         self.seq_nmea = 0
         self.seq_zda = 0
         self.seq_rmc = 0
-        self.rtcm_data = b""
+        self._serial = None
 
     def cb_rtcm_data(self, msg: UInt8MultiArray):
-        self.rtcm_data = bytes(msg.data)
+        # The single-threaded executor runs this callback on the serial loop.
+        # Forward every fragment before trying to decode the next NMEA line.
+        payload = bytes(msg.data)
+        if payload:
+            self._serial.write(payload)
+            if self.debug:
+                self.get_logger().info(f"Wrote {len(payload)} bytes of RTCM data to F9P.")
 
     def run(self):
         try:
@@ -55,10 +61,13 @@ class F9PDriverNode(Node):
             executor.add_node(self)
 
             try:
+                self._serial = gps_serial
                 while rclpy.ok():
-                
-                    executor.spin_once(timeout_sec=0.0)
-                    
+                    # Keep servicing corrections when the receiver is silent.
+                    executor.spin_once(timeout_sec=0.0 if gps_serial.in_waiting else 0.01)
+                    if not gps_serial.in_waiting:
+                        continue
+
                     try:
                         gps_line = gps_serial.readline()
                         gps_str = gps_line.decode('ascii').strip()
@@ -123,16 +132,10 @@ class F9PDriverNode(Node):
                     self.pub_nmea.publish(nmea_sentence)
                     self.seq_nmea += 1
 
-                    # Ntrip CasterからのRTCMデータをF9Pに送信
-                    if len(self.rtcm_data) > 0:
-                        gps_serial.write(self.rtcm_data)
-                        if self.debug:
-                            self.get_logger().info(f"Wrote {len(self.rtcm_data)} bytes of RTCM data to F9P.")
-                        self.rtcm_data = b""
-
             except serial.SerialException as ex:
                 self.get_logger().error(f"SerialException error: {ex}")
             finally:
+                self._serial = None
                 gps_serial.close()
                 self.get_logger().info("Serial port closed.")
 
